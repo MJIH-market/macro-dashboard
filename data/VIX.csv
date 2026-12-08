@@ -1,5 +1,4 @@
 date,value,source
-2021-12-07,21.89,fred:VIXCLS
 2021-12-08,19.9,fred:VIXCLS
 2021-12-09,21.58,fred:VIXCLS
 2021-12-10,18.69,fred:VIXCLS
@@ -1286,3 +1285,4 @@ date,value,source
 2026-12-01,19.26,fred:VIXCLS
 2026-12-02,18.38,fred:VIXCLS
 2026-12-03,18.46,fred:VIXCLS
+2026-12-04,21.67,fred:VIXCLS
