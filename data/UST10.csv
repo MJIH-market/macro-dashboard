@@ -1,5 +1,4 @@
 date,value,source
-2021-12-28,1.49,fred:DGS10
 2021-12-29,1.55,fred:DGS10
 2021-12-30,1.52,fred:DGS10
 2021-12-31,1.52,fred:DGS10
@@ -1245,3 +1244,5 @@ date,value,source
 2026-12-18,4.98,fred:DGS10
 2026-12-21,5.02,fred:DGS10
 2026-12-22,5.02,fred:DGS10
+2026-12-23,5.03,fred:DGS10
+2026-12-24,5.04,fred:DGS10
