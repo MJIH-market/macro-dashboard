@@ -1,13 +1,18 @@
 """
 매크로 지표 대시보드 생성 스크립트
-- 지표별로 소스를 우선순위대로 시도하고, 모두 실패하면 직전 저장 데이터를 사용한다.
+- 공식 소스를 우선 사용하고, 모두 실패하면 직전 저장 데이터를 사용한다.
+- 기준일은 미국장 최종 마감일로 통일한다. 기준일 이후 값은 표시하지 않는다.
+- 공식 지수값이 기준일보다 늦으면 같은 지수의 Yahoo 종가로 최신분만 보충한다(fill).
 - 결과: data/*.csv (지표별 시계열), docs/index.html (대시보드)
 """
 import io
 import json
 import logging
 import os
+import zipfile
+from functools import lru_cache
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -26,22 +31,33 @@ log = logging.getLogger("macro")
 
 # ---------------------------------------------------------------------------
 # 지표 정의: sources는 우선순위 순서. kind = level(%) | rate(bp)
+# fill: 공식값이 기준일보다 늦을 때 최신분만 보충할 Yahoo 티커 (동일 지수에만 사용)
 # ---------------------------------------------------------------------------
 INDICATORS = [
-    dict(key="SPX", name="S&P 500", group="주가지수", unit="pt", kind="level",
-         sources=[("fred", "SP500"), ("yahoo", "^GSPC")]),
-    dict(key="NDX", name="나스닥100", group="주가지수", unit="pt", kind="level",
-         sources=[("fred", "NASDAQ100"), ("yahoo", "^NDX")]),
+    dict(key="SPX", name="S&P 500", group="미국 주가지수", unit="pt", kind="level",
+         sources=[("cboe", "SPX"), ("fred", "SP500"), ("yahoo", "^GSPC")], fill="^GSPC"),
+    dict(key="NDX", name="나스닥100", group="미국 주가지수", unit="pt", kind="level",
+         sources=[("fred", "NASDAQ100"), ("yahoo", "^NDX")], fill="^NDX"),
+    dict(key="DJI", name="다우", group="미국 주가지수", unit="pt", kind="level",
+         sources=[("fred", "DJIA"), ("yahoo", "^DJI")], fill="^DJI"),
+    dict(key="RUT", name="러셀2000", group="미국 주가지수", unit="pt", kind="level",
+         sources=[("cboe", "RUT"), ("yahoo", "^RUT")], fill="^RUT"),
+    dict(key="KOSPI", name="코스피", group="한국 주가지수", unit="pt", kind="level",
+         sources=[("ecos", "802Y001/0001000"), ("yahoo", "^KS11")], fill="^KS11"),
+    dict(key="KOSDAQ", name="코스닥", group="한국 주가지수", unit="pt", kind="level",
+         sources=[("ecos", "802Y001/0089000"), ("yahoo", "^KQ11")], fill="^KQ11"),
     dict(key="USDKRW", name="원/달러", group="환율", unit="원", kind="level",
          sources=[("ecos", "731Y001/0000001"), ("yahoo", "KRW=X"), ("fred", "DEXKOUS")]),
     dict(key="USDJPY", name="엔/달러", group="환율", unit="엔", kind="level",
-         sources=[("yahoo", "JPY=X"), ("fred", "DEXJPUS")]),
+         sources=[("ecb", "JPY"), ("yahoo", "JPY=X"), ("fred", "DEXJPUS")]),
     dict(key="DXY", name="달러인덱스", group="환율", unit="pt", kind="level",
          sources=[("yahoo", "DX-Y.NYB")]),
-    dict(key="UST2", name="미국채 2년", group="금리", unit="%", kind="rate",
-         sources=[("fred", "DGS2")]),
+    dict(key="UST3", name="미국채 3년", group="금리", unit="%", kind="rate",
+         sources=[("ust", "3 Yr"), ("fred", "DGS3")]),
     dict(key="UST10", name="미국채 10년", group="금리", unit="%", kind="rate",
-         sources=[("fred", "DGS10")]),
+         sources=[("ust", "10 Yr"), ("fred", "DGS10")]),
+    dict(key="KTB3", name="한국 국고채 3년", group="금리", unit="%", kind="rate",
+         sources=[("ecos", "817Y002/010200000")]),
     dict(key="JGB30", name="일본국채 30년", group="금리", unit="%", kind="rate",
          sources=[("mof", "30Y")]),
     dict(key="WTI", name="WTI 선물", group="원자재", unit="$/bbl", kind="level",
@@ -49,11 +65,15 @@ INDICATORS = [
     dict(key="GOLD", name="금 선물", group="원자재", unit="$/oz", kind="level",
          sources=[("yahoo", "GC=F")]),
     dict(key="VIX", name="VIX", group="위험지표", unit="pt", kind="level",
-         sources=[("fred", "VIXCLS"), ("yahoo", "^VIX")]),
+         sources=[("cboe", "VIX"), ("fred", "VIXCLS"), ("yahoo", "^VIX")], fill="^VIX"),
 ]
+US_INDEX = ("SPX", "NDX", "DJI", "RUT")  # 기준일 산정용
 
 SOURCE_LABEL = {
+    "cboe": ("Cboe", "공식"),
     "fred": ("FRED", "공식"),
+    "ust": ("미국 재무부", "공식"),
+    "ecb": ("유럽중앙은행", "공식"),
     "ecos": ("한국은행 ECOS", "공식"),
     "mof": ("일본 재무성", "공식"),
     "yahoo": ("Yahoo Finance", "비공식"),
@@ -65,19 +85,81 @@ SOURCE_LABEL = {
 # ---------------------------------------------------------------------------
 def fetch_fred(series_id):
     key = os.environ.get("FRED_API_KEY")
-    if not key:
-        raise RuntimeError("FRED_API_KEY 미설정")
-    r = requests.get(
-        "https://api.stlouisfed.org/fred/series/observations",
-        params=dict(series_id=series_id, api_key=key, file_type="json",
-                    observation_start=START.strftime("%Y-%m-%d")),
-        timeout=30,
-    )
-    r.raise_for_status()
+    if not key:  # 키가 없으면 공개 CSV 사용
+        r = requests.get("https://fred.stlouisfed.org/graph/fredgraph.csv",
+                         params=dict(id=series_id, cosd=START.strftime("%Y-%m-%d")), timeout=30)
+        r.raise_for_status()
+        df = pd.read_csv(io.StringIO(r.text))
+        s = pd.to_numeric(df.iloc[:, 1], errors="coerce")
+        s.index = pd.to_datetime(df.iloc[:, 0])
+        return s.dropna()
+    try:
+        r = requests.get(
+            "https://api.stlouisfed.org/fred/series/observations",
+            params=dict(series_id=series_id, api_key=key, file_type="json",
+                        observation_start=START.strftime("%Y-%m-%d")),
+            timeout=30,
+        )
+    except requests.RequestException as e:  # URL에 키가 있으므로 오류 종류만 남긴다
+        raise RuntimeError(f"FRED 연결 실패({type(e).__name__})") from None
+    if not r.ok:
+        raise RuntimeError(f"FRED HTTP {r.status_code}")
     obs = r.json()["observations"]
     data = {pd.Timestamp(o["date"]): float(o["value"])
             for o in obs if o["value"] not in (".", "")}
     return pd.Series(data, dtype=float)
+
+
+def fetch_cboe(symbol):
+    r = requests.get("https://cdn.cboe.com/api/global/us_indices/daily_prices/"
+                     f"{symbol}_History.csv", timeout=30, headers=UA)
+    r.raise_for_status()
+    df = pd.read_csv(io.StringIO(r.text))
+    s = pd.to_numeric(df.iloc[:, -1], errors="coerce")  # 마지막 열 = 종가
+    s.index = pd.to_datetime(df.iloc[:, 0], format="%m/%d/%Y")
+    return s.dropna()
+
+
+@lru_cache(maxsize=None)
+def _ust_table():
+    frames, errors = [], []
+    for year in range(START.year, TODAY.year + 1):
+        try:
+            r = requests.get(
+                "https://home.treasury.gov/resource-center/data-chart-center/interest-rates/"
+                f"daily-treasury-rates.csv/{year}/all", timeout=30, headers=UA,
+                params={"type": "daily_treasury_yield_curve",
+                        "field_tdr_date_value": year, "_format": "csv"})
+            r.raise_for_status()
+            df = pd.read_csv(io.StringIO(r.text))
+            df.index = pd.to_datetime(df.pop("Date"), format="%m/%d/%Y")
+            if len(df):
+                frames.append(df)
+        except Exception as e:
+            # 연초에는 당해 연도 파일이 비어 있을 수 있다. 과거 연도 누락은 실패로 처리
+            if year != TODAY.year:
+                raise RuntimeError(f"재무부 {year}년 자료 오류: {e}")
+            errors.append(str(e))
+    if not frames:
+        raise RuntimeError("; ".join(errors))
+    return pd.concat(frames).sort_index()
+
+
+def fetch_ust(tenor):
+    return pd.to_numeric(_ust_table()[tenor], errors="coerce").dropna()
+
+
+def fetch_ecb(ccy):
+    """유로 기준 고시환율로 달러당 환율 계산: (통화/EUR) / (USD/EUR)"""
+    r = requests.get("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip",
+                     timeout=30, headers=UA)
+    r.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+        df = pd.read_csv(z.open(z.namelist()[0]))
+    df.columns = [c.strip() for c in df.columns]
+    df.index = pd.to_datetime(df["Date"])
+    s = pd.to_numeric(df[ccy], errors="coerce") / pd.to_numeric(df["USD"], errors="coerce")
+    return s.dropna()
 
 
 def fetch_ecos(code):
@@ -87,8 +169,12 @@ def fetch_ecos(code):
     stat, item = code.split("/")
     url = (f"https://ecos.bok.or.kr/api/StatisticSearch/{key}/json/kr/1/10000/"
            f"{stat}/D/{START:%Y%m%d}/{TODAY:%Y%m%d}/{item}")
-    r = requests.get(url, timeout=30)
-    r.raise_for_status()
+    try:
+        r = requests.get(url, timeout=30)
+    except requests.RequestException as e:  # URL에 키가 있으므로 오류 종류만 남긴다
+        raise RuntimeError(f"ECOS 연결 실패({type(e).__name__})") from None
+    if not r.ok:
+        raise RuntimeError(f"ECOS HTTP {r.status_code}")
     body = r.json()
     if "StatisticSearch" not in body:
         raise RuntimeError(f"ECOS 응답 오류: {body.get('RESULT', body)}")
@@ -112,6 +198,9 @@ def fetch_yahoo(ticker):
     if idx.tz is not None:
         idx = idx.tz_localize(None)
     s.index = idx.normalize()
+    now = datetime.now(ZoneInfo("America/New_York"))
+    if now.hour < 17:  # 미국장 마감 전이면 당일 미확정 값 제외
+        s = s[s.index < pd.Timestamp(now.date())]
     return s
 
 
@@ -153,7 +242,8 @@ def fetch_mof(tenor):
     return s[~s.index.duplicated(keep="last")]
 
 
-FETCHERS = {"fred": fetch_fred, "ecos": fetch_ecos, "yahoo": fetch_yahoo, "mof": fetch_mof}
+FETCHERS = {"cboe": fetch_cboe, "fred": fetch_fred, "ust": fetch_ust, "ecb": fetch_ecb,
+            "ecos": fetch_ecos, "yahoo": fetch_yahoo, "mof": fetch_mof}
 
 
 # ---------------------------------------------------------------------------
@@ -184,7 +274,6 @@ def collect(ind):
             if len(s) < 20:
                 raise RuntimeError(f"데이터 부족({len(s)}건)")
             tag = f"{src}:{arg}"
-            save(ind["key"], s, tag)
             log.info("OK   %-7s %s (%d건, 최종 %s)", ind["key"], tag, len(s), s.index[-1].date())
             return s, tag, "live", errors
         except Exception as e:
@@ -204,29 +293,60 @@ def change(s, days, kind):
     return round((last - base) * 100, 1) if kind == "rate" else round((last / base - 1) * 100, 2)
 
 
+def fill_latest(ind, s, base):
+    """공식값이 기준일보다 늦으면 같은 지수의 Yahoo 종가로 그 이후만 보충"""
+    try:
+        y = fetch_yahoo(ind["fill"])
+        # 겹치는 최근 값이 일치할 때만 이어 붙인다
+        both = pd.concat([s, y], axis=1, join="inner").dropna().tail(5)
+        if both.empty or ((both.iloc[:, 0] / both.iloc[:, 1] - 1).abs() > 0.001).any():
+            raise RuntimeError("공식값과 불일치")
+        extra = y[(y.index > s.index[-1]) & (y.index <= base)]
+        if len(extra):
+            log.info("FILL %-7s yahoo:%s %d건", ind["key"], ind["fill"], len(extra))
+        return pd.concat([s, extra]), len(extra)
+    except Exception as e:
+        log.warning("FILL %-7s 보충 실패 → %s", ind["key"], e)
+        return s, 0
+
+
 def build_payload():
+    raw = {ind["key"]: collect(ind) for ind in INDICATORS}
+    lasts = [raw[k][0].index[-1] for k in US_INDEX if raw[k][0] is not None]
+    if not lasts:
+        raise RuntimeError("미국 주가지수를 모두 수집하지 못해 기준일을 정할 수 없음")
+    base = max(lasts)
+    log.info("기준일 %s", base.date())
+
     items = []
     for ind in INDICATORS:
-        s, tag, status, errors = collect(ind)
+        s, tag, status, errors = raw[ind["key"]]
         item = {k: ind[k] for k in ("key", "name", "group", "unit", "kind")}
-        item.update(status=status, errors=errors)
+        item.update(status=status,  # 오류 상세는 공개 페이지에 넣지 않고 로그에만 남긴다
+                    need_key=status == "failed" and any("API_KEY 미설정" in e for e in errors))
         if s is not None:
             src = tag.split(":", 1)[0] if tag else ""
+            filled = 0
+            s = s[s.index <= base]
+            if ind.get("fill") and src != "yahoo" and s.index[-1] < base:
+                s, filled = fill_latest(ind, s, base)
+            if status == "live":
+                save(ind["key"], s, tag)
             label, nature = SOURCE_LABEL.get(src, (src, ""))
-            primary = ind["sources"][0][0]
             item.update(
                 dates=s.index.strftime("%Y-%m-%d").tolist(),
                 values=[round(float(v), 4) for v in s.values],
                 last=round(float(s.iloc[-1]), 4),
                 last_date=s.index[-1].strftime("%Y-%m-%d"),
-                stale=(TODAY - s.index[-1]).days > 7,
+                behind=bool(s.index[-1] < base), stale=(base - s.index[-1]).days > 7,
                 d1=change(s, 1, ind["kind"]), m1=change(s, 30, ind["kind"]),
                 y1=change(s, 365, ind["kind"]),
-                source=f"{label} {tag.split(':', 1)[1] if tag else ''}".strip(),
-                nature=nature, fallback=(src != primary),
+                source=label, nature=nature, filled=filled,
+                fallback=(src != ind["sources"][0][0]),
             )
         items.append(item)
-    return {"generated": datetime.now(KST).strftime("%Y-%m-%d %H:%M KST"), "items": items}
+    return {"generated": datetime.now(KST).strftime("%Y-%m-%d %H:%M KST"),
+            "base": base.strftime("%Y-%m-%d"), "items": items}
 
 
 def render(payload):

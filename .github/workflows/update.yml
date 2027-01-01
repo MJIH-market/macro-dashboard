@@ -2,11 +2,15 @@ name: Update macro dashboard
 
 on:
   schedule:
-    - cron: "0 23 * * *"   # 매일 08:00 KST
+    # GitHub 예약 실행은 몇 시간씩 늦을 수 있어 하루 4번 실행한다 (KST 06:17, 08:17, 12:17, 18:17)
+    - cron: "17 21,23,3,9 * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: update-dashboard
 
 jobs:
   build:

@@ -39,13 +39,40 @@ tr:last-child td{border-bottom:0}
   border:1px solid var(--warn);color:var(--warn)}
 .src{color:var(--muted);font-size:12.5px}
 h2{font-size:15px;font-weight:600;color:var(--navy);margin:28px 0 10px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));gap:12px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 12px 4px}
 .card h3{margin:0;font-size:14px;font-weight:600}
 .card .v{font-size:20px;font-weight:600}
 .card .sub{color:var(--muted);font-size:12px}
 .chart{height:220px}
 .err{color:var(--up);font-size:12.5px;padding:24px 0}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-bottom:14px}
+.dates{display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--muted);font-size:13px}
+.dates input{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 8px}
+#msg{color:var(--up);font-size:12.5px}
+.sel{background:#F3F7FC;font-weight:600} th.sel{color:var(--navy)}
+.start{font-weight:400} .start small{display:block;color:var(--muted);font-size:11px;line-height:1.2}
+.old{color:var(--warn)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.chips button{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:14px;padding:4px 12px;font:inherit;font-size:13px;cursor:pointer}
+.chips button[aria-pressed="true"]{border-color:var(--navy);font-weight:600}
+.chips button:disabled{opacity:.45;cursor:default}
+.key{display:inline-block;width:14px;height:3px;border-radius:2px;margin-right:6px;vertical-align:middle}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px}
+.card .top{display:flex;justify-content:space-between;align-items:flex-start;gap:8px}
+.btn{border:1px solid var(--navy);background:var(--panel);color:var(--navy);border-radius:4px;padding:4px 10px;font:inherit;font-size:12.5px;cursor:pointer;white-space:nowrap}
+.card .chart{cursor:pointer}
+dialog{position:fixed;inset:0;margin:auto;height:fit-content;overflow:auto;z-index:1000;width:min(1120px,96vw);max-height:96vh;border:0;border-radius:6px;padding:16px;color:var(--ink)}
+#back{position:fixed;inset:0;z-index:999;background:rgba(24,33,44,.55)}
+.dhead{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
+.dhead h2{margin:0;font-size:18px;color:var(--ink)}
+.dtools{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#big{height:min(560px,62vh)}
+.rangeslider-mask-min,.rangeslider-mask-max{fill:#5E6B7A!important;fill-opacity:.22!important}
+@media (max-width:700px){#tbody tr:not(.grp) td:first-child,thead th:first-child{position:sticky;left:0;z-index:1;background:#fff;box-shadow:1px 0 0 var(--line)}}
+#bigread{font-size:14px;margin:4px 0}
+.hint{color:var(--muted);font-size:12px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--navy);outline-offset:1px}
 footer{margin-top:28px;color:var(--muted);font-size:12px}
 </style>
 </head>
@@ -56,110 +83,312 @@ footer{margin-top:28px;color:var(--muted);font-size:12px}
       <h1>매크로 지표 대시보드</h1>
       <div class="meta" id="gen"></div>
     </div>
-    <div class="range" role="group" aria-label="차트 기간">
+  </header>
+
+  <div class="bar">
+    <div class="range" id="presets" role="group" aria-label="조회 기간">
       <button data-y="1">1년</button>
-      <button data-y="3" aria-pressed="true">3년</button>
+      <button data-y="3">3년</button>
       <button data-y="5">5년</button>
     </div>
-  </header>
+    <div class="dates">
+      <label>시작일 <input type="date" id="from"></label> ~
+      <label>종료일 <input type="date" id="to"></label>
+      <span id="msg" role="alert"></span>
+    </div>
+  </div>
 
   <div class="tbl-wrap">
     <table>
-      <thead><tr><th>지표</th><th>최신값</th><th>기준일</th><th>1일</th><th>1개월</th><th>1년</th><th>출처</th></tr></thead>
+      <thead><tr><th>지표</th><th>최신값</th><th>기준일</th><th>1일</th><th>1개월</th><th>1년</th><th class="sel" id="starthead"></th><th class="sel" id="selhead"></th><th>출처</th></tr></thead>
       <tbody id="tbody"></tbody>
     </table>
   </div>
+
+  <h2>수익률 비교 (시작일 = 100, 최대 4개)</h2>
+  <div class="box">
+    <div class="chips" id="chips"></div>
+    <div id="cmp" style="height:340px"></div>
+  </div>
+
   <div id="charts"></div>
 
   <footer>
-    변동폭: 금리는 bp, 그 외는 %. 1일 변동은 직전 관측일 대비입니다.
-    '예비 소스'는 우선 소스 수집에 실패해 대체 소스를 쓴 경우, '지연'은 최종 관측일이 7일 이상 지난 경우, '이전 데이터'는 이번 실행에서 수집에 실패해 직전 저장분을 표시한 경우입니다.
+    변동폭: 금리는 bp(1bp = 0.01%p), 그 외는 %. 주가지수 수익률은 배당을 제외한 값이며, 환율 상승은 달러 강세를 뜻합니다. 1일 변동은 직전 관측일 대비입니다.<br>
+    기준일은 미국장 최종 마감일로 통일합니다. 시작일이 휴일이면 직전 거래일 값을 쓰고 그 날짜를 아래에 작게 표시합니다. 주황색 날짜는 휴장이나 발표 지연으로 기준일보다 앞선 값입니다.<br>
+    원/달러(한국은행)는 매매기준율, 엔/달러(유럽중앙은행)는 유로 고시환율로 계산한 값이라 시장 종가와 조금 다를 수 있습니다.<br>
+    '예비 소스'는 우선 소스 대신 대체 소스를 쓴 경우, '최신분 Yahoo'는 공식값이 늦어 최근 며칠만 Yahoo 종가로 보충한 경우, '지연'은 기준일보다 7일 넘게 늦은 경우, '이전 데이터'는 수집에 실패해 직전 저장분을 표시한 경우입니다.
   </footer>
 </div>
+
+<div id="back" hidden></div>
+<dialog id="dlg" aria-modal="true" aria-labelledby="dtitle">
+  <div class="dhead">
+    <h2 id="dtitle"></h2>
+    <div class="dtools">
+      <div class="range" id="dpresets" role="group" aria-label="확대 화면 기간">
+        <button data-y="1">1년</button><button data-y="3">3년</button><button data-y="5">5년</button>
+      </div>
+      <button class="btn" id="dreset">처음으로</button>
+      <button class="btn" id="dclose">닫기</button>
+    </div>
+  </div>
+  <div id="bigread"></div>
+  <div id="big"></div>
+  <div class="hint">아래 막대의 양쪽 끝을 끌면 기간이 바뀝니다. 그래프를 좌우로 끌면 이동하고, 마우스 휠로 확대·축소합니다.</div>
+</dialog>
 <script>
 const P = __PAYLOAD__;
 const $ = s => document.querySelector(s);
-$("#gen").textContent = "갱신 " + P.generated;
+const live = P.items.filter(i => i.status !== "failed");
+const byKey = Object.fromEntries(live.map(i => [i.key, i]));
+const groups = [...new Set(P.items.map(i => i.group))];
+$("#gen").textContent = `기준일 ${P.base} (미국장 마감) · 갱신 ${P.generated}`;
 
 const fmt = (v, d=2) => v == null ? "–" : Number(v).toLocaleString("ko-KR",{minimumFractionDigits:d,maximumFractionDigits:d});
 const digits = it => it.kind === "rate" ? 3 : (it.last >= 1000 ? 1 : 2);
-function chg(v, kind){
-  if (v == null) return '<td>–</td>';
-  const cls = v > 0 ? "up" : v < 0 ? "down" : "";
-  const s = (v > 0 ? "+" : "") + (kind === "rate" ? fmt(v,1) + "bp" : fmt(v,2) + "%");
-  return `<td class="${cls}">${s}</td>`;
-}
+const sign = v => v > 0 ? "up" : v < 0 ? "down" : "";
+const chgText = (v, kind) => v == null ? "–" : (v > 0 ? "+" : "") + (kind === "rate" ? fmt(v,1) + "bp" : fmt(v,2) + "%");
+const chg = (v, kind) => `<td class="${sign(v)}">${chgText(v, kind)}</td>`;
 function flags(it){
-  let f = "";
-  if (it.status === "cached") f += '<span class="flag">이전 데이터</span>';
-  if (it.fallback) f += '<span class="flag">예비 소스</span>';
-  if (it.stale) f += '<span class="flag">지연</span>';
-  return f;
+  const f = [];
+  if (it.status === "cached") f.push("이전 데이터");
+  if (it.fallback) f.push("예비 소스");
+  if (it.filled) f.push("최신분 Yahoo");
+  if (it.stale) f.push("지연");
+  return f.map(x => `<span class="flag">${x}</span>`).join("");
 }
+const failMsg = it => it.need_key ? "한국은행 인증키를 등록하면 표시됩니다." : "수집 실패. Actions 로그를 확인하세요.";
 
-// 요약표
-const groups = [...new Set(P.items.map(i => i.group))];
-let rows = "";
-for (const g of groups){
-  rows += `<tr class="grp"><td colspan="7">${g}</td></tr>`;
-  for (const it of P.items.filter(i => i.group === g)){
-    if (it.status === "failed"){
-      rows += `<tr><td>${it.name}</td><td colspan="6" class="src">수집 실패. Actions 로그를 확인하세요.</td></tr>`;
-      continue;
+// ---------- 날짜 계산 ----------
+function yearsBefore(day, years){
+  let [y, m, d] = day.split("-").map(Number);
+  y -= years;
+  d = Math.min(d, new Date(Date.UTC(y, m, 0)).getUTCDate());
+  return `${y}-${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`;
+}
+// day 이하의 마지막 관측 위치 (없으면 -1)
+function at(it, day){
+  let lo = 0, hi = it.dates.length;
+  while (lo < hi){ const m = (lo + hi) >> 1; it.dates[m] <= day ? lo = m + 1 : hi = m; }
+  return lo - 1;
+}
+// 구간 변화: 시작일·종료일이 휴일이면 직전 관측값 사용
+function period(it, from, to){
+  const a = Math.max(at(it, from), 0), b = at(it, to);
+  if (b < 0 || b <= a) return null;
+  const x = it.values[a], y = it.values[b];
+  return {a, b, v: it.kind === "rate" ? (y - x) * 100 : (y / x - 1) * 100};
+}
+const MIN = live.map(i => i.dates[0]).sort()[0];
+let from, to;
+
+// ---------- 표 ----------
+function drawTable(){
+  let rows = "";
+  for (const g of groups){
+    rows += `<tr class="grp"><td colspan="9">${g}</td></tr>`;
+    for (const it of P.items.filter(i => i.group === g)){
+      if (it.status === "failed"){
+        rows += `<tr><td>${it.name}</td><td colspan="8" class="src" style="text-align:left">${failMsg(it)}</td></tr>`;
+        continue;
+      }
+      const p = period(it, from, to);
+      const tip = p ? `${it.dates[p.a]} ${fmt(it.values[p.a],digits(it))} → ${it.dates[p.b]} ${fmt(it.values[p.b],digits(it))}` : "";
+      rows += `<tr><td>${it.name}${flags(it)}</td><td>${fmt(it.last, digits(it))}</td>`
+        + `<td class="${it.behind ? "old" : ""}">${it.last_date}</td>`
+        + chg(it.d1,it.kind) + chg(it.m1,it.kind) + chg(it.y1,it.kind)
+        + `<td class="sel start" title="${tip}">${p ? fmt(it.values[p.a],digits(it)) : "–"}`
+        + `${p && it.dates[p.a] !== from ? `<small>${it.dates[p.a]}</small>` : ""}</td>`
+        + `<td class="sel ${sign(p && p.v)}" title="${tip}">${chgText(p && p.v, it.kind)}</td>`
+        + `<td class="src">${it.source} (${it.nature})</td></tr>`;
     }
-    rows += `<tr><td>${it.name}${flags(it)}</td><td>${fmt(it.last, digits(it))}</td><td>${it.last_date}</td>`
-      + chg(it.d1,it.kind) + chg(it.m1,it.kind) + chg(it.y1,it.kind)
-      + `<td class="src">${it.source} (${it.nature})</td></tr>`;
   }
+  $("#tbody").innerHTML = rows;
+  $("#starthead").innerHTML = `시작일 값<br>${from}`;
+  $("#selhead").innerHTML = `선택 기간 누적<br>${from} ~ ${to}`;
 }
-$("#tbody").innerHTML = rows;
 
-// 차트
-let html = "";
-for (const g of groups){
-  html += `<h2>${g}</h2><div class="grid">`;
-  for (const it of P.items.filter(i => i.group === g)){
-    html += `<div class="card"><h3>${it.name}</h3>`;
-    if (it.status === "failed"){
-      html += `<div class="err">데이터 없음: ${(it.errors||[]).join(" / ")}</div></div>`;
-      continue;
+// ---------- 공통 차트 설정 ----------
+const LINE = "#23446F";
+const base = {
+  showlegend:false, paper_bgcolor:"#fff", plot_bgcolor:"#fff", hovermode:"x unified", dragmode:false,
+  font:{family:"IBM Plex Sans KR, sans-serif", size:11, color:"#5E6B7A"}
+};
+const axis = o => ({gridcolor:"#EEF1F4", linecolor:"#D4DAE1", fixedrange:true, ...o});
+const xaxis = o => axis({type:"date", hoverformat:"%Y-%m-%d", tickformat:"%y.%m", ...o});
+function yrange(it, a, b){
+  let lo = Infinity, hi = -Infinity;
+  for (let i = Math.max(a,0); i <= b; i++){ lo = Math.min(lo, it.values[i]); hi = Math.max(hi, it.values[i]); }
+  if (lo > hi) return null;
+  const pad = (hi - lo) * 0.06 || 1;
+  return [lo - pad, hi + pad];
+}
+const hover = it => it.kind === "rate" ? "%{y:.3f}%<extra></extra>" : "%{y:,.2f}<extra></extra>";
+
+// ---------- 작은 그래프 ----------
+function buildCards(){
+  let html = "";
+  for (const g of groups){
+    html += `<h2>${g}</h2><div class="grid">`;
+    for (const it of P.items.filter(i => i.group === g)){
+      if (it.status === "failed"){
+        html += `<div class="card"><h3>${it.name}</h3><div class="src" style="padding:24px 0">${failMsg(it)}</div></div>`;
+        continue;
+      }
+      html += `<div class="card"><div class="top"><h3>${it.name}</h3><button class="btn" data-open="${it.key}" aria-label="${it.name} 크게 보기">크게 보기</button></div>`
+        + `<div><span class="v">${fmt(it.last, digits(it))}</span> <span class="sub">${it.unit}, ${it.last_date}</span></div>`
+        + `<div class="chart" id="c-${it.key}"></div></div>`;
     }
-    html += `<div><span class="v">${fmt(it.last, digits(it))}</span> <span class="sub">${it.unit}, ${it.last_date}</span></div>`
-      + `<div class="chart" id="c-${it.key}"></div></div>`;
+    html += "</div>";
   }
-  html += "</div>";
-}
-$("#charts").innerHTML = html;
-
-const layout = it => ({
-  margin:{l:48,r:10,t:8,b:28}, height:220, showlegend:false,
-  paper_bgcolor:"#fff", plot_bgcolor:"#fff",
-  font:{family:"IBM Plex Sans KR, sans-serif", size:11, color:"#5E6B7A"},
-  xaxis:{gridcolor:"#EEF1F4", linecolor:"#D4DAE1"},
-  yaxis:{gridcolor:"#EEF1F4", zeroline:false, ticksuffix: it.kind === "rate" ? "%" : ""},
-  hovermode:"x unified"
-});
-const live = P.items.filter(i => i.status !== "failed");
-for (const it of live){
-  Plotly.newPlot("c-"+it.key, [{x:it.dates, y:it.values, type:"scatter", mode:"lines",
-    line:{color:"#23446F", width:1.4}, hovertemplate:"%{y:,.2f}<extra></extra>"}],
-    layout(it), {displayModeBar:false, responsive:true});
-}
-
-function setRange(years){
+  $("#charts").innerHTML = html;
+  document.querySelectorAll("[data-open]").forEach(b => b.addEventListener("click", () => openBig(b.dataset.open)));
   for (const it of live){
-    const end = it.dates[it.dates.length-1];
-    const d = new Date(end); d.setFullYear(d.getFullYear() - years);
-    const start = d.toISOString().slice(0,10);
-    const vis = it.values.filter((v,i) => it.dates[i] >= start);
-    const lo = Math.min(...vis), hi = Math.max(...vis), pad = (hi - lo) * 0.06 || 1;
-    Plotly.relayout("c-"+it.key, {"xaxis.range":[start, end], "yaxis.range":[lo-pad, hi+pad]});
+    Plotly.newPlot("c-"+it.key, [{x:it.dates, y:it.values, type:"scatter", mode:"lines",
+      line:{color:LINE, width:1.6}, hovertemplate:hover(it)}],
+      {...base, height:220, margin:{l:48,r:10,t:8,b:28}, xaxis:xaxis({}), yaxis:axis({zeroline:false, ticksuffix:it.kind==="rate"?"%":""})},
+      {displayModeBar:false, responsive:true});
+    // 그래프를 누르면 크게 보기 (끌기는 무시)
+    const el = document.getElementById("c-"+it.key);
+    let down = null;
+    el.addEventListener("pointerdown", e => { down = [e.clientX, e.clientY]; }, true);
+    addEventListener("pointercancel", () => { down = null; }, true);
+    addEventListener("pointerup", e => {
+      const d = down; down = null;
+      if (d && Math.hypot(e.clientX - d[0], e.clientY - d[1]) < 6) setTimeout(() => openBig(it.key));
+    }, true);
   }
-  document.querySelectorAll(".range button").forEach(b =>
-    b.setAttribute("aria-pressed", b.dataset.y == years ? "true" : "false"));
 }
-document.querySelectorAll(".range button").forEach(b => b.addEventListener("click", () => setRange(+b.dataset.y)));
-setRange(3);
+function drawCards(){
+  for (const it of live){
+    const yr = yrange(it, at(it, from), at(it, to));
+    const u = {"xaxis.range":[from, to]};
+    if (yr) u["yaxis.range"] = yr;
+    Plotly.relayout("c-"+it.key, u);
+  }
+}
+
+// ---------- 비교 그래프 (색은 선택한 동안 지표에 고정) ----------
+const COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"];
+const picked = new Map();
+["SPX","NDX","KOSPI"].forEach((k, i) => byKey[k] && picked.set(k, i));
+function drawChips(){
+  $("#chips").replaceChildren(...live.filter(i => i.kind === "level").map(it => {
+    const b = document.createElement("button"), on = picked.has(it.key);
+    if (on){ const k = document.createElement("span"); k.className = "key"; k.style.background = COLORS[picked.get(it.key)]; b.append(k); }
+    b.append(it.name);
+    b.setAttribute("aria-pressed", on);
+    b.disabled = !on && picked.size >= COLORS.length;
+    b.addEventListener("click", () => {
+      if (on) picked.delete(it.key);
+      else picked.set(it.key, COLORS.findIndex((_, i) => ![...picked.values()].includes(i)));
+      drawChips(); drawCompare();
+    });
+    return b;
+  }));
+}
+function drawCompare(){
+  const traces = [];
+  for (const [k, c] of [...picked].sort((a, b) => a[1] - b[1])){
+    const it = byKey[k], p = period(it, from, to);
+    if (!p) continue;
+    const x = it.dates.slice(p.a, p.b + 1), y = it.values.slice(p.a, p.b + 1).map(v => v / it.values[p.a] * 100);
+    traces.push({x, y, name:it.name, type:"scatter", mode:"lines", line:{color:COLORS[c], width:2},
+      hovertemplate:"%{y:,.1f}"});
+  }
+  Plotly.react("cmp", traces, {...base, showlegend:true, height:340, margin:{l:48,r:16,t:8,b:28},
+    legend:{orientation:"h", y:1.02, yanchor:"bottom", x:0, font:{size:12, color:"#18212C"}},
+    xaxis:xaxis({range:[from, to]}), yaxis:axis({zeroline:false}),
+    shapes:[{type:"line", xref:"paper", x0:0, x1:1, y0:100, y1:100, line:{color:"#9AA5B1", width:1}}]},
+    {displayModeBar:false, responsive:true});
+}
+
+// ---------- 기간 선택 ----------
+function press(sel, y){
+  document.querySelectorAll(sel + " button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.y === String(y))));
+}
+function setPeriod(a, b, preset){
+  from = a; to = b;
+  $("#from").value = a; $("#to").value = b; $("#msg").textContent = "";
+  press("#presets", preset);
+  drawTable(); drawCompare(); drawCards();
+}
+const preset = y => { const a = yearsBefore(P.base, y); setPeriod(a < MIN ? MIN : a, P.base, y); };
+document.querySelectorAll("#presets button").forEach(b => b.addEventListener("click", () => preset(+b.dataset.y)));
+for (const id of ["#from", "#to"]){
+  $(id).min = MIN; $(id).max = P.base;
+  $(id).addEventListener("change", () => {
+    const a = $("#from").value, b = $("#to").value;
+    if (!a || !b) return;
+    if (a < MIN || b > P.base) { $("#msg").textContent = `${MIN} ~ ${P.base} 안에서 입력하세요.`; return; }
+    if (a >= b) { $("#msg").textContent = "시작일이 종료일보다 빨라야 합니다."; return; }
+    setPeriod(a, b, null);
+  });
+}
+
+// ---------- 큰 그래프 ----------
+let big = null, home = null, busy = false, opener = null;
+const day = v => typeof v === "number" ? new Date(v).toISOString().slice(0,10) : String(v).slice(0,10);
+function readout(a, b){
+  const p = period(big, a, b), el = $("#bigread");
+  if (!p){ el.textContent = "이 기간에는 데이터가 없습니다."; return; }
+  el.innerHTML = `${big.dates[p.a]} <b>${fmt(big.values[p.a],digits(big))}</b> → ${big.dates[p.b]} <b>${fmt(big.values[p.b],digits(big))}</b>`
+    + ` · 누적 <b class="${sign(p.v)}">${chgText(p.v, big.kind)}</b>`;
+}
+async function showRange(a, b, moveX){
+  a = a < big.dates[0] ? big.dates[0] : a;
+  const end = big.dates[big.dates.length-1];
+  b = b > end ? end : b;
+  const u = {}, yr = yrange(big, at(big, a), at(big, b));
+  if (moveX) u["xaxis.range"] = [a, b];
+  if (yr) u["yaxis.range"] = yr;
+  busy = true;
+  await Plotly.relayout("big", u);
+  busy = false;
+  readout(a, b);
+}
+async function openBig(key){
+  if ($("#dlg").open) return;
+  big = byKey[key]; home = [from, to];
+  $("#dtitle").textContent = `${big.name} (${big.unit})`;
+  press("#dpresets", document.querySelector('#presets [aria-pressed="true"]')?.dataset.y);
+  // showModal()은 Plotly의 끌기 감지 영역을 가리므로 show()를 쓴다
+  opener = document.activeElement;
+  $("#back").hidden = false; $(".wrap").inert = true; document.body.style.overflow = "hidden";
+  $("#dlg").show();
+  const x0 = big.dates[0], x1 = big.dates[big.dates.length-1];
+  await Plotly.newPlot("big", [{x:big.dates, y:big.values, type:"scatter", mode:"lines",
+    line:{color:LINE, width:2}, hovertemplate:hover(big)}],
+    {...base, dragmode:"pan", margin:{l:60,r:16,t:8,b:30}, font:{...base.font, size:12},
+     xaxis:xaxis({fixedrange:false, range:[from, to], rangeslider:{visible:true, thickness:.14, range:[x0, x1], bgcolor:"#F6F8FA", yaxis:{rangemode:"auto"}}}),
+     yaxis:axis({zeroline:false, ticksuffix:big.kind==="rate"?"%":""})},
+    {displayModeBar:false, responsive:true, scrollZoom:true});
+  $("#big").on("plotly_relayout", () => {
+    if (busy) return;
+    press("#dpresets", null);
+    const r = $("#big").layout.xaxis.range;
+    showRange(day(r[0]), day(r[1]), false);
+  });
+  showRange(from, to, true);
+}
+document.querySelectorAll("#dpresets button").forEach(b => b.addEventListener("click", () => {
+  press("#dpresets", b.dataset.y); showRange(yearsBefore(P.base, +b.dataset.y), P.base, true);
+}));
+$("#dreset").addEventListener("click", () => {
+  press("#dpresets", document.querySelector('#presets [aria-pressed="true"]')?.dataset.y);
+  showRange(home[0], home[1], true);
+});
+$("#dclose").addEventListener("click", () => $("#dlg").close());
+$("#back").addEventListener("click", () => $("#dlg").close());
+addEventListener("keydown", e => { if (e.key === "Escape" && $("#dlg").open) $("#dlg").close(); });
+$("#dlg").addEventListener("close", () => {
+  Plotly.purge("big");
+  $("#back").hidden = true; $(".wrap").inert = false; document.body.style.overflow = "";
+  if (opener) opener.focus({preventScroll:true});
+});
+
+buildCards(); drawChips(); preset(3);
 </script>
 </body>
 </html>
