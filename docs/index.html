@@ -91,6 +91,11 @@ footer{margin-top:28px;color:var(--muted);font-size:12px}
       <button data-y="3">3년</button>
       <button data-y="5">5년</button>
     </div>
+    <div class="range" id="starts" role="group" aria-label="시작일 빠른 선택">
+      <button data-s="week" aria-pressed="false">주초</button>
+      <button data-s="month" aria-pressed="false">월초</button>
+      <button data-s="year" aria-pressed="false">연초</button>
+    </div>
     <div class="dates">
       <label>시작일 <input type="date" id="from"></label> ~
       <label>종료일 <input type="date" id="to"></label>
@@ -115,6 +120,7 @@ footer{margin-top:28px;color:var(--muted);font-size:12px}
 
   <footer>
     변동폭: 금리는 bp(1bp = 0.01%p), 그 외는 %. 주가지수 수익률은 배당을 제외한 값이며, 환율 상승은 달러 강세를 뜻합니다. 1일 변동은 직전 관측일 대비입니다.<br>
+    주초·월초·연초는 종료일이 속한 주의 월요일, 그 달 1일, 그 해 1월 1일부터의 수익률로, 그 직전 거래일 종가와 비교합니다. 날짜를 직접 넣거나 1·3·5년을 누르면 시작일 종가와 비교합니다.<br>
     기준일은 미국장 최종 마감일로 통일합니다. 시작일이 휴일이면 직전 거래일 값을 쓰고 그 날짜를 아래에 작게 표시합니다. 주황색 날짜는 휴장이나 발표 지연으로 기준일보다 앞선 값입니다.<br>
     원/달러(한국은행)는 매매기준율, 엔/달러(유럽중앙은행)는 유로 고시환율로 계산한 값이라 시장 종가와 조금 다를 수 있습니다.<br>
     '예비 소스'는 우선 소스 대신 대체 소스를 쓴 경우, '최신분 Yahoo'는 공식값이 늦어 최근 며칠만 Yahoo 종가로 보충한 경우, '지연'은 기준일보다 7일 넘게 늦은 경우, '이전 데이터'는 수집에 실패해 직전 저장분을 표시한 경우입니다.
@@ -182,6 +188,9 @@ function period(it, from, to){
 }
 const MIN = live.map(i => i.dates[0]).sort()[0];
 let from, to;
+let origin;        // 수익률 계산의 출발일. 직접 입력·1/3/5년은 from, 주초·월초·연초는 그 전날
+// 그래프의 왼쪽 끝: 주초·월초·연초는 직전 종가부터 보이게 한다
+const left = it => origin === from ? from : it.dates[Math.max(at(it, origin), 0)];
 
 // ---------- 표 ----------
 function drawTable(){
@@ -193,7 +202,7 @@ function drawTable(){
         rows += `<tr><td>${it.name}</td><td colspan="8" class="src" style="text-align:left">${failMsg(it)}</td></tr>`;
         continue;
       }
-      const p = period(it, from, to);
+      const p = period(it, origin, to);
       const tip = p ? `${it.dates[p.a]} ${fmt(it.values[p.a],digits(it))} → ${it.dates[p.b]} ${fmt(it.values[p.b],digits(it))}` : "";
       rows += `<tr><td>${it.name}${flags(it)}</td><td>${fmt(it.last, digits(it))}</td>`
         + `<td class="${it.behind ? "old" : ""}">${it.last_date}</td>`
@@ -205,7 +214,7 @@ function drawTable(){
     }
   }
   $("#tbody").innerHTML = rows;
-  $("#starthead").innerHTML = `시작일 값<br>${from}`;
+  $("#starthead").innerHTML = `${origin === from ? "시작일 값" : "직전 종가"}<br>${origin === from ? from : from + " 전"}`;
   $("#selhead").innerHTML = `선택 기간 누적<br>${from} ~ ${to}`;
 }
 
@@ -216,7 +225,14 @@ const base = {
   font:{family:"IBM Plex Sans KR, sans-serif", size:11, color:"#5E6B7A"}
 };
 const axis = o => ({gridcolor:"#EEF1F4", linecolor:"#D4DAE1", fixedrange:true, ...o});
-const xaxis = o => axis({type:"date", hoverformat:"%Y-%m-%d", tickformat:"%y.%m", ...o});
+const xaxis = o => axis({type:"date", hoverformat:"%Y-%m-%d", tickformat:"%y.%m",
+  tickformatstops:[{dtickrange:[null, 86400000 * 27], value:"%m.%d"}], ...o});
+// 기간이 열흘 이하이면 눈금을 하루 단위로 고정
+function ticks(a, b){
+  const few = (new Date(b) - new Date(a)) / 86400000 <= 10;
+  return few ? {tickmode:"linear", tick0:a, dtick:86400000} : {tickmode:"auto"};
+}
+const tickUpdate = (a, b) => Object.fromEntries(Object.entries(ticks(a, b)).map(([k, v]) => ["xaxis." + k, v]));
 function yrange(it, a, b){
   let lo = Infinity, hi = -Infinity;
   for (let i = Math.max(a,0); i <= b; i++){ lo = Math.min(lo, it.values[i]); hi = Math.max(hi, it.values[i]); }
@@ -262,8 +278,8 @@ function buildCards(){
 }
 function drawCards(){
   for (const it of live){
-    const yr = yrange(it, at(it, from), at(it, to));
-    const u = {"xaxis.range":[from, to]};
+    const a = left(it), yr = yrange(it, at(it, a), at(it, to));
+    const u = {"xaxis.range":[a, to], ...tickUpdate(a, to)};
     if (yr) u["yaxis.range"] = yr;
     Plotly.relayout("c-"+it.key, u);
   }
@@ -289,9 +305,9 @@ function drawChips(){
   }));
 }
 function drawCompare(){
-  const traces = [];
+  const traces = [], x0 = [...picked.keys()].map(k => left(byKey[k])).sort()[0] || from;
   for (const [k, c] of [...picked].sort((a, b) => a[1] - b[1])){
-    const it = byKey[k], p = period(it, from, to);
+    const it = byKey[k], p = period(it, origin, to);
     if (!p) continue;
     const x = it.dates.slice(p.a, p.b + 1), y = it.values.slice(p.a, p.b + 1).map(v => v / it.values[p.a] * 100);
     traces.push({x, y, name:it.name, type:"scatter", mode:"lines", line:{color:COLORS[c], width:2},
@@ -299,7 +315,7 @@ function drawCompare(){
   }
   Plotly.react("cmp", traces, {...base, showlegend:true, height:340, margin:{l:48,r:16,t:8,b:28},
     legend:{orientation:"h", y:1.02, yanchor:"bottom", x:0, font:{size:12, color:"#18212C"}},
-    xaxis:xaxis({range:[from, to]}), yaxis:axis({zeroline:false}),
+    xaxis:xaxis({range:[x0, to], ...ticks(x0, to)}), yaxis:axis({zeroline:false}),
     shapes:[{type:"line", xref:"paper", x0:0, x1:1, y0:100, y1:100, line:{color:"#9AA5B1", width:1}}]},
     {displayModeBar:false, responsive:true});
 }
@@ -308,14 +324,29 @@ function drawCompare(){
 function press(sel, y){
   document.querySelectorAll(sel + " button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.y === String(y))));
 }
-function setPeriod(a, b, preset){
-  from = a; to = b;
+function setPeriod(a, b, preset, start){
+  from = a; to = b; origin = start ? shift(a, -1) : a;
   $("#from").value = a; $("#to").value = b; $("#msg").textContent = "";
   press("#presets", preset);
+  document.querySelectorAll("#starts button").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.s === start)));
   drawTable(); drawCompare(); drawCards();
 }
 const preset = y => { const a = yearsBefore(P.base, y); setPeriod(a < MIN ? MIN : a, P.base, y); };
 document.querySelectorAll("#presets button").forEach(b => b.addEventListener("click", () => preset(+b.dataset.y)));
+// 주초·월초·연초: 종료일이 속한 주의 월요일, 그 달 1일, 그 해 1월 1일을 시작일로 넣고 직전 종가와 비교한다
+function startOf(unit, end){
+  if (unit === "year") return end.slice(0,4) + "-01-01";
+  if (unit === "month") return end.slice(0,8) + "01";
+  return shift(end, -((new Date(end + "T00:00:00Z").getUTCDay() + 6) % 7));
+}
+function shift(d, n){
+  const x = new Date(d + "T00:00:00Z"); x.setUTCDate(x.getUTCDate() + n);
+  return x.toISOString().slice(0,10);
+}
+document.querySelectorAll("#starts button").forEach(b => b.addEventListener("click", () => {
+  const a = startOf(b.dataset.s, to);
+  setPeriod(a < MIN ? MIN : a, to, null, b.dataset.s);
+}));
 for (const id of ["#from", "#to"]){
   $(id).min = MIN; $(id).max = P.base;
   $(id).addEventListener("change", () => {
@@ -340,7 +371,7 @@ async function showRange(a, b, moveX){
   a = a < big.dates[0] ? big.dates[0] : a;
   const end = big.dates[big.dates.length-1];
   b = b > end ? end : b;
-  const u = {}, yr = yrange(big, at(big, a), at(big, b));
+  const u = tickUpdate(a, b), yr = yrange(big, at(big, a), at(big, b));
   if (moveX) u["xaxis.range"] = [a, b];
   if (yr) u["yaxis.range"] = yr;
   busy = true;
@@ -350,7 +381,7 @@ async function showRange(a, b, moveX){
 }
 async function openBig(key){
   if ($("#dlg").open) return;
-  big = byKey[key]; home = [from, to];
+  big = byKey[key]; home = [left(big), to];
   $("#dtitle").textContent = `${big.name} (${big.unit})`;
   press("#dpresets", document.querySelector('#presets [aria-pressed="true"]')?.dataset.y);
   // showModal()은 Plotly의 끌기 감지 영역을 가리므로 show()를 쓴다
@@ -361,7 +392,7 @@ async function openBig(key){
   await Plotly.newPlot("big", [{x:big.dates, y:big.values, type:"scatter", mode:"lines",
     line:{color:LINE, width:2}, hovertemplate:hover(big)}],
     {...base, dragmode:"pan", margin:{l:60,r:16,t:8,b:30}, font:{...base.font, size:12},
-     xaxis:xaxis({fixedrange:false, range:[from, to], rangeslider:{visible:true, thickness:.14, range:[x0, x1], bgcolor:"#F6F8FA", yaxis:{rangemode:"auto"}}}),
+     xaxis:xaxis({fixedrange:false, range:home, rangeslider:{visible:true, thickness:.14, range:[x0, x1], bgcolor:"#F6F8FA", yaxis:{rangemode:"auto"}}}),
      yaxis:axis({zeroline:false, ticksuffix:big.kind==="rate"?"%":""})},
     {displayModeBar:false, responsive:true, scrollZoom:true});
   $("#big").on("plotly_relayout", () => {
@@ -370,7 +401,7 @@ async function openBig(key){
     const r = $("#big").layout.xaxis.range;
     showRange(day(r[0]), day(r[1]), false);
   });
-  showRange(from, to, true);
+  showRange(home[0], to, true);
 }
 document.querySelectorAll("#dpresets button").forEach(b => b.addEventListener("click", () => {
   press("#dpresets", b.dataset.y); showRange(yearsBefore(P.base, +b.dataset.y), P.base, true);
